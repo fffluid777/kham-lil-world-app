@@ -1,0 +1,124 @@
+name: Simulator test
+
+# Started by hand only, because Mac build time is limited.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "1 for everything, tempo for the speed checks"
+        default: "1"
+
+jobs:
+  simulate:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Build for the simulator
+        run: |
+          set -o pipefail
+          xcodebuild -project KhamsLilWorld.xcodeproj -target KhamsLilWorld \
+            -configuration Debug -sdk iphonesimulator \
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO build > build.log || { grep -E "error:" build.log | sort -u; tail -20 build.log; exit 1; }
+
+      - name: Make test songs (different sample rates, mono and stereo)
+        run: |
+          mkdir -p songs
+          python3 - <<'PY'
+          import math, struct, wave
+          def tone(name, rate, channels, hz, secs):
+              with wave.open(f"songs/{name}.wav", "wb") as w:
+                  w.setnchannels(channels); w.setsampwidth(2); w.setframerate(rate)
+                  data = bytearray()
+                  for i in range(rate * secs):
+                      v = int(9000 * math.sin(2 * math.pi * hz * i / rate))
+                      data += struct.pack("<h", v) * channels
+                  w.writeframes(bytes(data))
+          tone("Amber Stereo 44", 44100, 2, 220, 40)
+          tone("Blue Mono 44", 44100, 1, 330, 40)
+          tone("Coral Stereo 48", 48000, 2, 440, 40)
+          tone("Dusk Mono 22", 22050, 1, 550, 40)
+          # Steady clicks: a low one at exactly 120 BPM, a high one at exactly 126.
+          def clicks(name, gap, hz, secs, fade):
+              with wave.open(f"songs/{name}.wav", "wb") as w:
+                  w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+                  data = bytearray()
+                  for i in range(44100 * secs):
+                      t = (i % gap) / 44100
+                      v = int(20000 * math.exp(-t * fade) * math.sin(2 * math.pi * hz * t))
+                      data += struct.pack("<h", v) * 2
+                  w.writeframes(bytes(data))
+          clicks("Pulse 120", 22050, 110, 90, 30)
+          clicks("Tick 126", 21000, 1500, 60, 60)
+          words = ["Testing in the amber light", "Every little record turns", "Round and round we go tonight",
+                   "Purple is the sky we learned", "Hold the note and let it fall", "Echo down the empty hall",
+                   "This one is a longer line so we can see it wrap", "That was all"]
+          with open("songs/Amber Stereo 44.lrc", "w") as f:
+              f.write("[ar:Test]\n")
+              for i, line in enumerate(words):
+                  f.write(f"[00:{i * 4.5:05.2f}]{line}\n")
+          PY
+          python3 -m venv tools && tools/bin/pip install -q numpy
+          tools/bin/python tests/make_band.py songs
+          afconvert -f m4af -d aac "songs/Coral Stereo 48.wav" "songs/Ember AAC 48.m4a"
+
+      - name: Run the app
+        run: |
+          set -x
+          mkdir -p out
+          ID=$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)['devices']
+          all=[x for k,v in sorted(d.items()) if 'iOS' in k for x in v if x['name'].startswith('iPhone')]
+          # These have the iPhone 13's 390x844 screen.
+          same=[x for x in all if x['name'] in ('iPhone 13','iPhone 14','iPhone 16e','iPhone 17e')]
+          pick=(same or all)[-1]
+          print('Using', pick['name'], file=sys.stderr)
+          print(pick['udid'])")
+          xcrun simctl boot "$ID"
+          xcrun simctl bootstatus "$ID" -b
+          xcrun simctl install "$ID" build/Debug-iphonesimulator/KhamsLilWorld.app
+          APP=com.kham.lilworld
+          xcrun simctl launch "$ID" $APP
+          sleep 8
+          xcrun simctl io "$ID" screenshot out/1-empty.png
+          xcrun simctl terminate "$ID" $APP || true
+          DATA=$(xcrun simctl get_app_container "$ID" $APP data)
+          cp songs/* "$DATA/Documents/"
+          if [ "${{ inputs.mode }}" = care ]; then cp tests/*.mp3 "$DATA/Documents/"; fi
+          if [ "${{ inputs.mode }}" = motion ]; then (xcrun simctl io "$ID" recordVideo --codec h264 --force out/film.mp4 & echo $! > film.pid); sleep 2; fi
+          SIMCTL_CHILD_KHAM_SMOKE="${{ inputs.mode }}" xcrun simctl launch "$ID" $APP
+          LOG="$DATA/Documents/kham-log.txt"
+          set +x
+          for i in $(seq 1 420); do
+            for n in $(grep -o "SMOKE SHOT [a-z-]*" "$LOG" | cut -d' ' -f3); do
+              [ -f "out/$n.png" ] || { sleep 1; xcrun simctl io "$ID" screenshot "out/$n.png"; }
+            done
+            grep -q "SMOKE DONE" "$LOG" && break
+            sleep 1
+          done
+          if [ -f film.pid ]; then kill -INT "$(cat film.pid)" || true; sleep 5; fi
+          cp "$LOG" out/ || true
+          cp "$DATA"/Library/Caches/*.wav out/ || true
+          for f in "$DATA"/Library/Caches/Karaoke/*.caf; do [ -f "$f" ] && afconvert -f WAVE -d LEI16 "$f" "out/stem-$(basename "$f" .caf).wav"; done || true
+          cat out/kham-log.txt
+          grep -q "SMOKE DONE" out/kham-log.txt
+          grep -q "SMOKE failures=0" out/kham-log.txt
+
+      - name: Collect crash reports
+        if: failure()
+        run: |
+          mkdir -p out
+          cp ~/Library/Logs/DiagnosticReports/KhamsLilWorld* out/ || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-results
+          path: out
