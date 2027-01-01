@@ -25,18 +25,7 @@ struct HomeView: View {
         case forYou = "For you", mostPlayed = "Most played", new = "New"
     }
 
-    /// Where each floating song sits, as fractions of the field, plus its size and shape.
-    private struct Slot { let x: CGFloat; let y: CGFloat; let size: CGFloat; let disc: Bool; let period: Double; let phase: Double }
-    private let slots: [Slot] = [
-        Slot(x: 0.05, y: 0.02, size: 140, disc: true, period: 7, phase: 0),
-        Slot(x: 0.53, y: 0.00, size: 98, disc: false, period: 8, phase: 1.2),
-        Slot(x: 0.75, y: 0.35, size: 82, disc: false, period: 6.5, phase: 2.1),
-        Slot(x: 0.45, y: 0.34, size: 92, disc: true, period: 9, phase: 0.6),
-        Slot(x: 0.06, y: 0.43, size: 112, disc: false, period: 8.5, phase: 3.0),
-        Slot(x: 0.75, y: 0.65, size: 76, disc: true, period: 7.5, phase: 1.7),
-        Slot(x: 0.41, y: 0.63, size: 96, disc: false, period: 10, phase: 2.6),
-        Slot(x: 0.10, y: 0.77, size: 70, disc: true, period: 6, phase: 0.9)
-    ]
+    private static let shown = 8
 
     /// Everything in the order this filter plays it. The first few float.
     private var ordered: [Song] {
@@ -56,11 +45,11 @@ struct HomeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
-            chips
+            if !songs.isEmpty { chips }
             if songs.isEmpty {
                 emptyState
             } else {
-                floatingField
+                galaxy
                 askDJ
             }
         }
@@ -79,16 +68,31 @@ struct HomeView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("kham's lil world")
-                    .font(Theme.display(28))
+        HStack(alignment: .center, spacing: 10) {
+            Button { opens += 1; openWrapped() } label: {
+                MyPicture(place: .profile)
+                    .frame(width: 48, height: 48)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(Theme.accent, lineWidth: 1.5))
+                    .shadow(color: Theme.accent.opacity(0.55), radius: 8)
+            }
+            .buttonStyle(BounceStyle())
+            .accessibilityLabel("You. Opens your Wrapped")
+            VStack(alignment: .leading, spacing: 2) {
+                // On two lines, because the letters are wide.
+                Text("kham's\nlil world")
+                    .font(Theme.display(22))
+                    .lineSpacing(-3)
+                    .lineLimit(2)
                     .foregroundStyle(Theme.text)
-                Text(songs.isEmpty ? "Your world is empty. Add some songs." : "Tap anything floating to play it")
+                    .accessibilityLabel("kham's lil world")
+                Text(greeting)
                     .font(.subheadline)
                     .foregroundStyle(Theme.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
+            .minimumScaleFactor(0.6)
+            Spacer(minLength: 0)
             Button { showImporter = true } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 18, weight: .bold))
@@ -171,76 +175,93 @@ struct HomeView: View {
         .accessibilityLabel("Open your DJ")
     }
 
-    private var floatingField: some View {
-        GeometryReader { geo in
-            let all = ordered
-            let list = Array(all.prefix(slots.count))
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || stage.covered)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                ZStack(alignment: .topLeading) {
-                    ForEach(Array(list.enumerated()), id: \.element.id) { i, song in
-                        let slot = slots[i]
-                        FloatingSong(
-                            song: song,
-                            size: slot.size,
-                            disc: slot.disc,
-                            drift: reduceMotion ? .zero : CGSize(
-                                width: sin(t * 2 * .pi / slot.period + slot.phase) * 7,
-                                height: cos(t * 2 * .pi / slot.period + slot.phase) * 11
-                            ),
-                            spin: (reduceMotion || player.current?.id != song.id || !player.isPlaying) ? 0 : t * 60,
-                            isCurrent: player.current?.id == song.id,
-                            appeared: appeared,
-                            delay: Double(i) * 0.07
-                        ) {
-                            stage.open(song.id)
-                            player.play(song, in: all)
-                        }
-                        .environment(stage)
-                        .offset(push(i, of: list, in: geo.size))
-                        .animation(.spring(response: 0.6, dampingFraction: 0.6), value: stage.wanted)
-                        .offset(x: slot.x * geo.size.width, y: slot.y * geo.size.height)
-                        .transition(.scale(scale: 0.4).combined(with: .opacity))
-                    }
-                }
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+    @ViewBuilder private var galaxy: some View {
+        let all = ordered
+        if let sun = songs.first(where: { $0.id == player.current?.id }) ?? all.first {
+            let others = Array(all.filter { $0.id != sun.id }.prefix(Self.shown - 1))
+            GalaxyField(
+                sun: Planet(song: sun, size: 124, disc: true, note: note(sun), shine: 1),
+                planets: planets(others),
+                stage: stage,
+                appeared: appeared
+            ) { song in
+                stage.open(song.id)
+                player.play(song, in: all)
             }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if songs.count > slots.count {
-                Button(action: openLibrary) {
-                    Text("+\(songs.count - slots.count) more")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 12).frame(height: 30)
-                        .background(Capsule().fill(Theme.surface))
-                        .foregroundStyle(Theme.text)
-                }
-                .buttonStyle(BounceStyle())
+            .overlay(alignment: .bottomTrailing) {
+                if songs.count > Self.shown { more.padding(.trailing, 20) }
             }
+            // Edge to edge, with the sky behind the buttons.
+            .padding(.horizontal, -20)
+            .zIndex(-1)
         }
     }
 
-    /// When a cover takes off, the others get shoved out of its way.
-    private func push(_ i: Int, of shown: [Song], in field: CGSize) -> CGSize {
-        guard !reduceMotion, stage.wanted, stage.source == .home, let lifted = stage.liftedID,
-              let from = shown.firstIndex(where: { $0.id == lifted }), from != i, slots.indices.contains(from) else { return .zero }
-        func middle(_ s: Slot) -> CGPoint { CGPoint(x: s.x * field.width + s.size / 2, y: s.y * field.height + s.size / 2) }
-        let a = middle(slots[from]), b = middle(slots[i])
-        let dx = b.x - a.x, dy = b.y - a.y
-        let distance = max(40, hypot(dx, dy))
-        let force = 9000 / distance
-        return CGSize(width: dx / distance * force, height: dy / distance * force)
+    private func planets(_ list: [Song]) -> [Planet] {
+        let most = list.map(\.secondsListened).max() ?? 0
+        return list.enumerated().map { i, song in planet(song, at: i, most: most) }
+    }
+
+    private var more: some View {
+        Button(action: openLibrary) {
+            Text("+\(songs.count - Self.shown) more")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12).frame(height: 30)
+                .background(Capsule().fill(Theme.surface))
+                .foregroundStyle(Theme.text)
+        }
+        .buttonStyle(BounceStyle())
+    }
+
+    /// Songs you play more are bigger and brighter in Most played. New ones lead in New.
+    private func planet(_ song: Song, at i: Int, most: Double) -> Planet {
+        let mixed: [CGFloat] = [70, 62, 72, 66, 60, 68, 58]
+        var size = mixed[i % mixed.count], shine = 0.42
+        switch filter {
+        case .forYou: break
+        case .mostPlayed:
+            let share = most > 0 ? song.secondsListened / most : 0
+            size = 52 + CGFloat(share) * 30
+            shine = 0.15 + share * 0.6
+        case .new:
+            size = 78 - CGFloat(i) * 3.5
+            shine = 0.6 - Double(i) * 0.06
+        }
+        // A song keeps its shape wherever it floats.
+        let disc = (songs.firstIndex { $0.id == song.id } ?? i) % 2 == 1
+        return Planet(song: song, size: size, disc: disc, note: note(song), shine: shine)
+    }
+
+    private func note(_ song: Song) -> String {
+        guard filter == .mostPlayed else { return song.artist }
+        return "\(song.playCount) \(song.playCount == 1 ? "play" : "plays")"
+    }
+
+    private var greeting: String {
+        if songs.isEmpty { return "Nothing here yet." }
+        switch Calendar.current.component(.hour, from: Date()) {
+        case ..<5, 23...: return "Up late, Kham?"
+        case ..<12: return "Morning, Kham."
+        case ..<18: return "Hey, Kham."
+        default: return "Evening, Kham."
+        }
     }
 
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Spacer()
+        VStack(alignment: .leading, spacing: 14) {
+            EmptyWorld(covered: stage.covered) { showImporter = true }
+                // Edge to edge, with the sky behind the words.
+                .padding(.horizontal, -20)
+                .zIndex(-1)
             Text("Start your lil world")
-                .font(Theme.display(30))
+                .font(Theme.display(24))
                 .foregroundStyle(Theme.text)
-            Text("Add songs from Files, or from your PC: plug in your iPhone, open the Apple Devices app, go to Files, and drop songs on kham's lil world.")
+                .lineLimit(2)
+                .minimumScaleFactor(0.7)
+            Text("Pick songs from Files. Or plug into your PC, open Apple Devices or iTunes, and drop them on kham's lil world.")
                 .font(.body)
                 .foregroundStyle(Theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Button { showImporter = true } label: {
                 Text("Add songs")
                     .font(.headline)
@@ -249,17 +270,78 @@ struct HomeView: View {
                     .foregroundStyle(Theme.background)
             }
             .buttonStyle(BounceStyle(scale: 0.95))
-            Spacer()
         }
     }
 }
 
-/// One record or cover drifting in the home field.
+/// Home before there are any songs: you in the middle, and blank records waiting for a label.
+private struct EmptyWorld: View {
+    let covered: Bool
+    let add: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let sizes: [CGFloat] = [66, 54, 72, 58, 62]
+    private let spill: CGFloat = 350
+
+    var body: some View {
+        GeometryReader { geo in
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: covered || reduceMotion)) { timeline in
+                scene(reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate, in: geo.size)
+            }
+        }
+        .frame(minHeight: 220)
+    }
+
+    private func scene(_ time: Double, in size: CGSize) -> some View {
+        let middle = GalaxyMotion.center(in: size), reach = GalaxyMotion.radius(in: size)
+        let angle = (time * 0.06).truncatingRemainder(dividingBy: 2 * Double.pi)
+        return ZStack {
+            ForEach(0..<sizes.count, id: \.self) { i in
+                let turn = angle + Double(i) / Double(sizes.count) * 2 * Double.pi
+                record(i, spin: time * 14)
+                    .position(x: middle.x + CGFloat(cos(turn)) * reach.width, y: middle.y + CGFloat(sin(turn)) * reach.height)
+            }
+            Button(action: add) {
+                MyPicture(place: .profile)
+                    .frame(width: 118, height: 118)
+                    .clipShape(Circle())
+                    .overlay(Circle().stroke(Theme.accent, lineWidth: 2))
+            }
+            .buttonStyle(BounceStyle())
+            .accessibilityLabel("Add songs")
+            .position(middle)
+        }
+        .frame(width: size.width, height: size.height)
+        .background {
+            GalaxySky(time: time, angle: angle, kick: 0, spill: spill, field: size, glows: [], still: reduceMotion)
+                .frame(width: size.width, height: size.height + spill * 2)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private func record(_ i: Int, spin: Double) -> some View {
+        let size = sizes[i], label = Theme.covers[i].0
+        return ZStack {
+            Circle().fill(Color(hex: 0x14101C))
+            Circle().stroke(Theme.line, lineWidth: 1.5)
+            Circle().stroke(Color(hex: 0x241E31), lineWidth: 1).padding(size * 0.14)
+            Circle().fill(label).frame(width: size * 0.4, height: size * 0.4)
+                .overlay { Circle().fill(Color(hex: 0x14101C)).frame(width: 4, height: 4).offset(y: -size * 0.12) }
+                .rotationEffect(.degrees(spin))
+            Circle().fill(Theme.background).frame(width: size * 0.07, height: size * 0.07)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// One record or cover in home's galaxy.
 struct FloatingSong: View {
     let song: Song
     let size: CGFloat
     let disc: Bool
-    let drift: CGSize
+    let note: String
     let spin: Double
     let isCurrent: Bool
     let appeared: Bool
@@ -281,7 +363,7 @@ struct FloatingSong: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
-                Text(song.artist)
+                Text(note)
                     .font(.caption2)
                     .foregroundStyle(Theme.secondary)
                     .lineLimit(1)
@@ -294,7 +376,6 @@ struct FloatingSong: View {
         .opacity(appeared ? 1 : 0)
         .rotationEffect(.degrees(appeared ? 0 : -25))
         .animation(.spring(response: 0.7, dampingFraction: 0.6).delay(delay), value: appeared)
-        .offset(drift)
         .onDisappear { stage.covers[song.id] = nil }
     }
 

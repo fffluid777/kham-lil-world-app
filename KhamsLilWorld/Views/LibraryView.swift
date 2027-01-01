@@ -217,7 +217,11 @@ struct LibraryView: View {
         let inside = p.songs(from: songs)
         return NavigationLink(value: LibraryState.Route.playlist(p.id)) {
             HStack(spacing: 12) {
-                CoverStack(songs: inside, size: 52)
+                if let place = MyPicture.cover(for: p.name) {
+                    MyPicture(place: place).frame(width: 52, height: 52).clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                } else {
+                    CoverStack(songs: inside, size: 52)
+                }
                 titles(p.name, inside.count)
             }
         }
@@ -445,9 +449,15 @@ struct SongListPage: View {
     private func header(_ list: [Song]) -> some View {
         let minutes = Int((list.reduce(0) { $0 + $1.duration } / 60).rounded())
         return VStack(spacing: 8) {
-            CoverStack(songs: list, size: 150)
-                .scaleEffect(fanned ? 1 : 0.6)
-                .rotationEffect(.degrees(fanned ? 0 : -20))
+            Group {
+                if let place = playlist.flatMap({ MyPicture.cover(for: $0.name) }) {
+                    MyPicture(place: place).frame(width: 150, height: 150).clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+                } else {
+                    CoverStack(songs: list, size: 150)
+                }
+            }
+            .scaleEffect(fanned ? 1 : 0.6)
+            .rotationEffect(.degrees(fanned ? 0 : -20))
             Text(title).font(Theme.display(26)).foregroundStyle(Theme.text).multilineTextAlignment(.center)
             Text("\(list.count) \(list.count == 1 ? "song" : "songs") · \(minutes) min").font(.subheadline).foregroundStyle(Theme.secondary)
         }

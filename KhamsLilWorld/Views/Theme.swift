@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 import UIKit
 
@@ -27,7 +28,19 @@ enum Theme {
         return covers[sum % covers.count]
     }
 
-    static func display(_ size: CGFloat) -> Font { .system(size: size, weight: .heavy, design: .rounded) }
+    /// Big titles, in Syne, the same letters as the design.
+    static func display(_ size: CGFloat) -> Font {
+        hasSyne ? .custom("Syne-ExtraBold", fixedSize: size) : figure(size)
+    }
+
+    /// Chord names, counters and cover initials. Syne has no flat sign.
+    static func figure(_ size: CGFloat) -> Font { .system(size: size, weight: .heavy, design: .rounded) }
+
+    /// Loads the font that ships with the app, once.
+    private static let hasSyne: Bool = {
+        guard let url = Bundle.main.url(forResource: "Syne-ExtraBold", withExtension: "ttf") else { return false }
+        return CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+    }()
 }
 
 extension Color {
@@ -41,6 +54,46 @@ extension Color {
 /// Decoded cover art, kept in memory so floating songs don't re-decode every frame.
 enum ArtworkCache {
     private static let cache = NSCache<NSUUID, UIImage>()
+    private static let tints = NSCache<NSUUID, UIColor>()
+
+    /// The strongest color in a song's cover, bright enough to glow on the dark screens.
+    static func tint(for song: Song) -> Color {
+        _ = song.artVersion
+        let key = song.id as NSUUID
+        if let hit = tints.object(forKey: key) { return Color(uiColor: hit) }
+        guard let cover = image(for: song)?.cgImage, let found = strongest(cover) else { return Theme.cover(for: song).0 }
+        tints.setObject(found, forKey: key)
+        return Color(uiColor: found)
+    }
+
+    /// Looks at a tiny copy of the cover, where colorful spots count for more than gray ones.
+    private static func strongest(_ cover: CGImage) -> UIColor? {
+        let side = 12
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let canvas = CGContext(data: raw.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                         bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            canvas.draw(cover, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return nil }
+        var red = 0.0, green = 0.0, blue = 0.0, total = 0.0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Double(pixels[i]) / 255, g = Double(pixels[i + 1]) / 255, b = Double(pixels[i + 2]) / 255
+            let weight = 0.02 + max(r, g, b) - min(r, g, b)
+            red += r * weight
+            green += g * weight
+            blue += b * weight
+            total += weight
+        }
+        let mixed = UIColor(red: CGFloat(red / total), green: CGFloat(green / total), blue: CGFloat(blue / total), alpha: 1)
+        var hue: CGFloat = 0, depth: CGFloat = 0, light: CGFloat = 0, alpha: CGFloat = 0
+        guard mixed.getHue(&hue, saturation: &depth, brightness: &light, alpha: &alpha) else { return mixed }
+        // Black and white covers stay silver. Everything else gets a clear color.
+        let color = depth < 0.1 ? depth : min(0.7, max(0.42, depth))
+        return UIColor(hue: hue, saturation: color, brightness: max(0.86, light), alpha: 1)
+    }
 
     static func image(for song: Song) -> UIImage? {
         _ = song.artVersion
@@ -62,6 +115,7 @@ enum ArtworkCache {
 
     static func forget(_ song: Song) {
         cache.removeObject(forKey: song.id as NSUUID)
+        tints.removeObject(forKey: song.id as NSUUID)
         song.artVersion += 1
     }
 }

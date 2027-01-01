@@ -42,6 +42,7 @@ struct RootView: View {
             await MusicImporter.scanDocuments(into: context)
             player.restoreSpot(from: (try? context.fetch(FetchDescriptor<Song>())) ?? [])
             await dj.studyLibrary()
+            if ProcessInfo.processInfo.environment["KHAM_SMOKE"] == nil { Task { await findLyrics() } }
             #if DEBUG
             switch ProcessInfo.processInfo.environment["KHAM_SMOKE"] {
             case "1": await smokeTest()
@@ -51,6 +52,7 @@ struct RootView: View {
             case "library": await libraryTest()
             case "formats": await formatTest()
             case "care": await careTest()
+            case "deck": await DeckTest.run(player: player, songs: (try? context.fetch(FetchDescriptor<Song>())) ?? [])
             default: break
             }
             #endif
@@ -61,9 +63,14 @@ struct RootView: View {
                 Task {
                     await MusicImporter.scanDocuments(into: context)
                     await dj.studyLibrary()
+                    await findLyrics()
                 }
             }
         }
+    }
+
+    private func findLyrics() async {
+        await LyricsFinder.catchUp((try? context.fetch(FetchDescriptor<Song>())) ?? [])
     }
 
     private var home: some View {

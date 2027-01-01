@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "1 for everything, tempo for the speed checks"
+        description: "1 for everything, deck for the DJ deck, tempo for the speed checks"
         default: "1"
 
 jobs:

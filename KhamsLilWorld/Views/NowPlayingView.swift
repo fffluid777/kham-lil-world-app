@@ -9,8 +9,10 @@ final class NowPlayingState {
         case deck, sound, queue
         var id: String { rawValue }
     }
-    var lyrics = false { didSet { if lyrics { chords = false } } }
-    var chords = false { didSet { if chords { lyrics = false } } }
+    var lyrics = false { didSet { if lyrics { chords = false; video = false } } }
+    var chords = false { didSet { if chords { lyrics = false; video = false } } }
+    /// Nothing but the video. Lyrics or chords come back when you leave it.
+    var video = false
     var panel: Panel?
     var sheet: SongSheet?
     /// 1 when moving on to the next song, -1 when going back.
@@ -22,6 +24,8 @@ struct NowPlayingView: View {
     let stage: Stage
     @Environment(Player.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var videoHint = false
 
     @State private var scrubbing = false
     @State private var scrubValue: Double = 0
@@ -34,13 +38,17 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
-            Theme.nowPlaying
+            backdrop
                 .clipShape(Reveal(progress: flight, center: stage.anchor))
                 .ignoresSafeArea()
             if let song = player.current {
                 GeometryReader { geo in
                     // Everything except the record needs about 445 points; the record takes what's left.
                     content(song, discSize: min(300, max(140, geo.size.height - 445)))
+                        // Kept in place, so the record still knows where to fly back to.
+                        .opacity(state.video ? 0 : 1)
+                        .allowsHitTesting(!state.video)
+                        .accessibilityHidden(state.video)
                 }
             } else {
                 VStack(spacing: 16) {
@@ -50,6 +58,7 @@ struct NowPlayingView: View {
                 .opacity(entered ? 1 : 0)
                 .onAppear { if !started { started = true; flyIn() } }
             }
+            if state.video { videoOnly }
             if stage.flying, let song = player.current {
                 FlyingRecord(progress: flight, song: song, stage: stage, playing: player.isPlaying)
             }
@@ -63,7 +72,7 @@ struct NowPlayingView: View {
                 .onChanged { dragY = $0.translation.height }
                 .onEnded { value in
                     if value.translation.height > 140 { close() }
-                    if value.translation.height < -80, player.current != nil { state.panel = .deck }
+                    if value.translation.height < -80, player.current != nil, !state.video { state.panel = .deck }
                     withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) { dragY = 0 }
                 }
         )
@@ -82,6 +91,56 @@ struct NowPlayingView: View {
     }
 
     private func close() { stage.close(player.current?.id) }
+
+    private var backdrop: some View {
+        ZStack {
+            Theme.nowPlaying
+            if VideoBackdrop.url != nil {
+                // Takes no room of its own, so it can't stretch the screen.
+                Color.clear
+                    .overlay { VideoBackdrop(playing: player.isPlaying && stage.wanted && scenePhase == .active && (!reduceMotion || state.video)) }
+                    .clipped()
+                // Dark enough to read on, gone when you only want the video.
+                LinearGradient(colors: [Theme.nowPlaying.opacity(0.62), Theme.nowPlaying.opacity(state.lyrics || state.chords ? 0.9 : 0.8)],
+                               startPoint: .top, endPoint: .bottom)
+                    .opacity(state.video ? 0 : 1)
+            }
+            if let song = player.current {
+                // Light from the cover, behind the record. Softer when there are words to read.
+                RadialGradient(colors: [ArtworkCache.tint(for: song).opacity(state.lyrics || state.chords ? 0.14 : 0.42), .clear],
+                               center: UnitPoint(x: 0.5, y: 0.32), startRadius: 0, endRadius: 380)
+                    .opacity(state.video ? 0 : 1)
+            }
+        }
+        .animation(.easeInOut(duration: 0.45), value: state.video)
+        .animation(.easeInOut(duration: 0.8), value: player.current?.id)
+    }
+
+    /// Only the video. Tap anywhere to bring everything back.
+    private var videoOnly: some View {
+        Button {
+            withAnimation(.spring(response: 0.5, dampingFraction: 0.85)) { state.video = false }
+        } label: {
+            Color.clear.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .ignoresSafeArea()
+        .overlay(alignment: .bottom) {
+            Text("Tap to bring everything back").font(.footnote.weight(.semibold))
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(Capsule().fill(Theme.background.opacity(0.7))).foregroundStyle(Theme.text)
+                .padding(.bottom, 24)
+                .opacity(videoHint ? 1 : 0)
+                .allowsHitTesting(false)
+        }
+        .accessibilityLabel("Show the controls")
+        .task {
+            videoHint = true
+            try? await Task.sleep(for: .seconds(2.2))
+            withAnimation(.easeOut(duration: 0.6)) { videoHint = false }
+        }
+        .transition(.opacity)
+    }
 
     /// Starting a song keeps the app busy for a moment. The cover waits that out, or half its flight would be skipped.
     private func takeOff() {
@@ -117,6 +176,7 @@ struct NowPlayingView: View {
         let turn = stage.turn
         state.panel = nil
         state.sheet = nil
+        state.video = false
         stage.flying = !reduceMotion && player.current != nil
         if !reduceMotion { entered = false }
         withAnimation(reduceMotion ? .easeInOut(duration: 0.25) : .spring(response: 0.5 * stage.slow, dampingFraction: 0.88),
@@ -159,7 +219,7 @@ struct NowPlayingView: View {
                     moreButton(song)
                     VStack(spacing: 6) {
                         Text(song.title)
-                            .font(Theme.display(28))
+                            .font(Theme.display(24))
                             .foregroundStyle(Theme.text)
                             .lineLimit(2)
                             .minimumScaleFactor(0.7)
@@ -239,7 +299,7 @@ struct NowPlayingView: View {
     private var status: String {
         if let next = player.mixingInto { return "Mixing into \(next)" }
         if player.karaoke, state.lyrics { return player.karaokeState == .mono ? "Can't take this singer out" : player.karaokeNote }
-        if let beats = player.loopBeats { return "Looping \(Int(beats)) \(beats == 1 ? "beat" : "beats")" }
+        if let beats = player.loopBeats { return "Looping \(beatLabel(beats)) \(beats <= 1 ? "beat" : "beats")" }
         if player.speed != 1 { return String(format: "Playing at %.2fx", player.speed) }
         switch player.sleep {
         case .at(let when)?: return "Stops at \(when.formatted(date: .omitted, time: .shortened))"
@@ -288,7 +348,7 @@ struct NowPlayingView: View {
                     scrubbing = editing
                 }
             )
-            .tint(Theme.text)
+            .tint(player.current.map { ArtworkCache.tint(for: $0) } ?? Theme.text)
             .accessibilityLabel("Song position")
             HStack {
                 Text(formatTime(scrubbing ? scrubValue : player.currentTime))
@@ -370,13 +430,17 @@ struct NowPlayingView: View {
     }
 
     private var panelButtons: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             pill("Lyrics", icon: "quote.bubble.fill", on: state.lyrics) {
                 withAnimation(.spring(response: 0.55, dampingFraction: 0.8)) { state.lyrics.toggle() }
             }
             pill("Chords", icon: "guitars.fill", on: state.chords) {
                 withAnimation(.spring(response: 0.55, dampingFraction: 0.8)) { state.chords.toggle() }
             }
+            pill("Video", icon: "play.rectangle.fill", on: false) {
+                withAnimation(.easeInOut(duration: 0.45)) { state.video = true }
+            }
+            .accessibilityHint("Hides everything except the video")
             pill("DJ deck", icon: "chevron.up", on: false) { state.panel = .deck }
             pill("Sound", icon: "slider.horizontal.3", on: player.boostDB > 0 || player.clearVocals || player.karaoke) { state.panel = .sound }
         }

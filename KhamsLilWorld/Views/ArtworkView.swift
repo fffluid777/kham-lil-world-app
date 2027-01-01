@@ -44,7 +44,7 @@ struct ArtworkView: View {
                         .frame(width: size * 0.56, height: size * 0.56)
                         .offset(x: size * 0.56, y: -size * 0.56)
                     Text(String(song.title.prefix(1)).uppercased())
-                        .font(Theme.display(size * 0.72))
+                        .font(Theme.figure(size * 0.72))
                         .foregroundStyle(ink)
                         .offset(x: size * 0.08, y: size * 0.12)
                 }

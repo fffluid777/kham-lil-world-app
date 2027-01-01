@@ -25,7 +25,7 @@ final class Player {
 
     // MARK: DJ deck controls
     /// 0.5...1.5, where 1 is normal.
-    var speed: Float = 1 { didSet { applyTempo(); updateNowPlaying() } }
+    var speed: Float = 1 { didSet { applyTempo(); applySpace(); updateNowPlaying() } }
     /// Semitones, -6...6. Doesn't change the speed.
     var pitch: Float = 0 { didSet { applyTempo() } }
     /// -1 muffled, 0 off, 1 thin.
@@ -34,8 +34,14 @@ final class Player {
     var echo: Float = 0 { didSet { applySpace() } }
     /// 0...1
     var reverb: Float = 0 { didSet { applySpace() } }
+    /// Time between echoes, in beats.
+    var echoBeats: Double = 0.75 { didSet { applySpace() } }
+    /// -24...12 dB each.
+    var bass: Float = 0 { didSet { applyTone() } }
+    var mids: Float = 0 { didSet { applyTone() } }
+    var highs: Float = 0 { didSet { applyTone() } }
     /// Length of the running loop in beats, or nil.
-    private(set) var loopBeats: Double?
+    var loopBeats: Double?
     /// "Drop" or "Brake" while one is running.
     private(set) var runningEffect: String?
 
@@ -95,13 +101,15 @@ final class Player {
     /// How loud the music is under the DJ's voice. 1 is normal.
     @ObservationIgnored private(set) var duckLevel: Float = 1
 
-    @ObservationIgnored private let engine = AVAudioEngine()
-    @ObservationIgnored private let decks = [Deck(), Deck()]
+    @ObservationIgnored let engine = AVAudioEngine()
+    @ObservationIgnored let decks = [Deck(), Deck()]
     /// Which deck has the current song.
-    @ObservationIgnored private var active = 0
-    private var deck: Deck { decks[active] }
+    @ObservationIgnored private(set) var active = 0
+    var deck: Deck { decks[active] }
     @ObservationIgnored private let bus = AVAudioMixerNode()
     @ObservationIgnored private var mix: Mix?
+    /// Everything on the DJ deck that plays from memory.
+    @ObservationIgnored private(set) lazy var dj = DeckTools(self)
     /// Counts pauses, so a pace check never spans one.
     @ObservationIgnored private var pauses = 0
     private struct PaceMark {
@@ -126,7 +134,7 @@ final class Player {
     /// How far apart the beats were at the end of the last matched mix, in seconds.
     @ObservationIgnored private(set) var lastBeatError: Double?
     @ObservationIgnored private(set) var lastMixMatched = false
-    @ObservationIgnored private let eq = AVAudioUnitEQ(numberOfBands: 5)
+    @ObservationIgnored private let eq = AVAudioUnitEQ(numberOfBands: 8)
     @ObservationIgnored private let delay = AVAudioUnitDelay()
     @ObservationIgnored private let reverbUnit = AVAudioUnitReverb()
     @ObservationIgnored private let limiter: AVAudioUnitEffect
@@ -308,7 +316,8 @@ final class Player {
             // Only take over audio when music really starts, so opening the app doesn't stop other apps.
             try AVAudioSession.sharedInstance().setActive(true)
             if !engine.isRunning { try engine.start() }
-            deck.node.play()
+            deck.start()
+            dj.playingChanged(true)
             isPlaying = true
             startTicker()
             updateNowPlaying()
@@ -322,6 +331,8 @@ final class Player {
     /// Call before deleting a song, so the player never touches a deleted one.
     func forget(_ song: Song) {
         settleMix()
+        dj.dropSecond()
+        if current?.id == song.id { dj.songLeft() }
         original.removeAll { $0.id == song.id }
         guests.remove(song.id)
         if current?.id == song.id {
@@ -343,7 +354,8 @@ final class Player {
     func pause() {
         settleMix()
         pauses += 1
-        deck.node.pause()
+        deck.pause()
+        dj.playingChanged(false)
         isPlaying = false
         updateNowPlaying()
         saveSpot()
@@ -397,6 +409,13 @@ final class Player {
         }
         loopBeats = nil
         let wasPlaying = isPlaying
+        if let tape = deck.tape {
+            let time = Double(frame) / rate
+            tape.seek(to: time)
+            currentTime = time
+            if wasPlaying { resume() } else { updateNowPlaying() }
+            return
+        }
         deck.halt()
         schedule(from: frame)
         currentTime = Double(frame) / rate
@@ -408,6 +427,7 @@ final class Player {
     /// Loops the next few beats from where you are. Same length again lets the song go on.
     func toggleLoop(beats: Double) {
         settleMix()
+        if dj.toggleLoop(beats: beats) { return }
         guard let song = current, let file = deck.file else { return }
         if loopBeats == beats {
             seek(to: position())
@@ -506,11 +526,16 @@ final class Player {
         filter = 0
         echo = 0
         reverb = 0
+        echoBeats = 0.75
+        bass = 0
+        mids = 0
+        highs = 0
         if loopBeats != nil { seek(to: position()) }
     }
 
     /// Where the song is right now, in seconds.
-    private func position() -> Double {
+    func position() -> Double {
+        if let tape = deck.tape { return max(0, min(tape.time, duration)) }
         guard isPlaying, let file = deck.file, let raw = deck.played else { return currentTime }
         if loopBeats != nil, loopSeconds > 0 {
             let inLoop = max(0, raw).truncatingRemainder(dividingBy: loopSeconds)
@@ -521,6 +546,8 @@ final class Player {
 
     private func advance(auto: Bool) {
         guard !queue.isEmpty else { return }
+        // The second song is already playing, so it simply takes over.
+        if auto, dj.secondTakesOver() { return }
         let last = index >= queue.count - 1
         if auto, sleep == .endOfSong {
             sleep = nil
@@ -562,6 +589,7 @@ final class Player {
     private func load(_ song: Song, autoplay: Bool, previousWasSkipped: Bool) {
         settleMix()
         glideTask?.cancel()
+        dj.songLeft()
         finishListening(skipped: previousWasSkipped)
         loopBeats = nil
         deck.clear()
@@ -667,7 +695,7 @@ final class Player {
 
     /// Swaps between the song and its karaoke version without losing the spot.
     private func switchSource() {
-        guard let song = current, mix == nil, loopBeats == nil, runningEffect == nil,
+        guard let song = current, mix == nil, loopBeats == nil, runningEffect == nil, !dj.busy,
               let open = deck.url, open != source(for: song) else { return }
         let spot = position()
         deck.halt()
@@ -698,7 +726,7 @@ final class Player {
 
     /// Called on every tick: prepares the next mix, and starts it when it's time.
     private func considerMix() {
-        guard smoothMixing, mix == nil, isPlaying, loopBeats == nil, runningEffect == nil,
+        guard smoothMixing, mix == nil, isPlaying, loopBeats == nil, runningEffect == nil, !dj.busy,
               let next = upNext, let song = current, let now = deck.songTime, duration - now < 50 else { return }
         guard next.id != song.id, !unmixable.contains(song.id), !unmixable.contains(next.id),
               duration >= 20, next.duration >= 20 else { return }
@@ -834,6 +862,7 @@ final class Player {
         mix?.handedOver = true
         lastMixMatched = m.plan.matched
         active = 1 - m.out
+        dj.songLeft()
         // The list may have changed since the mix began.
         index = queue.firstIndex { $0.id == m.next.id } ?? index
         current = m.next
@@ -857,6 +886,40 @@ final class Player {
         if m.handedOver { easeTempo() }
     }
 
+    /// Makes the song on the other deck the current one, after a blend by hand.
+    func adoptSecond(_ song: Song) {
+        finishListening(skipped: false)
+        loopBeats = nil
+        decks[active].clear()
+        active = 1 - active
+        deck.flatten()
+        if let i = queue.firstIndex(where: { $0.id == song.id }) {
+            index = i
+        } else {
+            queue.insert(song, at: min(index + 1, queue.count))
+            index = min(index + 1, queue.count - 1)
+        }
+        current = song
+        currentTime = position()
+        listened = 0
+        listenStart = Date()
+        updateNowPlaying()
+        findTempo(of: song)
+        easeTempo()
+        saveSpot()
+        onSongStarted?(song, false)
+    }
+
+    /// Gets the sound system going without starting the song, for drum pads.
+    func wake() {
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            if !engine.isRunning { try engine.start() }
+        } catch {
+            Log.write("Engine failed to start: \(error)")
+        }
+    }
+
     /// After a matched mix, drift back to the song's own tempo too slowly to notice.
     private func easeTempo() {
         glideTask?.cancel()
@@ -878,7 +941,7 @@ final class Player {
     private func checkPace() {
         for (i, d) in decks.enumerated() {
             let want = Double(speed) * d.match
-            guard runningEffect != "Brake", d.node.isPlaying, let played = d.played, played > 0.3 else {
+            guard runningEffect != "Brake", d.isRunning, let played = d.played, played > 0.3 else {
                 marks[i] = nil
                 continue
             }
@@ -997,6 +1060,9 @@ final class Player {
         set(2, .parametric, 3_000, 1.4)
         set(3, .parametric, 280, 1.0)
         set(4, .lowShelf, 90, 0.5)
+        set(5, .lowShelf, 220, 0.5)
+        set(6, .parametric, 1_000, 1.6)
+        set(7, .highShelf, 3_800, 0.5)
         eq.bands[0].bypass = true
         eq.bands[1].bypass = true
     }
@@ -1006,7 +1072,11 @@ final class Player {
         eq.bands[3].gain = clearVocals ? -3 : 0
     }
 
-    private func applyTempo() {
+    private func applyTone() {
+        for (band, gain) in zip(eq.bands[5...7], [bass, mids, highs]) { band.gain = max(-24, min(gain, 12)) }
+    }
+
+    func applyTempo() {
         for d in decks {
             d.timePitch.rate = max(0.5, min(speed, 1.5)) * Float(d.match)
             d.timePitch.pitch = max(-6, min(pitch, 6)) * 100
@@ -1022,7 +1092,7 @@ final class Player {
     }
 
     private func applySpace() {
-        delay.delayTime = min(1.5, beatSeconds * 0.75)
+        delay.delayTime = min(1.5, beatSeconds * echoBeats / Double(max(0.5, speed)))
         delay.feedback = 38
         delay.wetDryMix = max(0, min(echo, 1)) * 45
         reverbUnit.wetDryMix = max(0, min(reverb, 1)) * 55
@@ -1040,6 +1110,10 @@ final class Player {
     private func tick() {
         guard isPlaying else { return }
         currentTime = position()
+        if deck.tape?.ended == true {
+            advance(auto: true)
+            return
+        }
         listened += tickInterval
         if case .at(let when)? = sleep, Date() >= when {
             sleep = nil
@@ -1047,6 +1121,7 @@ final class Player {
         }
         checkPace()
         prepareKaraoke()
+        dj.keepUp()
         switchSource()
         considerMix()
     }

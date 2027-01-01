@@ -43,10 +43,17 @@ struct MiniPlayer: View {
             .padding(.leading, 10)
             .padding(.trailing, 8)
             .frame(height: 64)
-            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.surface))
+            .background {
+                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.surface)
+                // The bar picks up the color of the cover.
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(LinearGradient(colors: [ArtworkCache.tint(for: song).opacity(0.34), ArtworkCache.tint(for: song).opacity(0.04)],
+                                         startPoint: .leading, endPoint: .trailing))
+            }
+            .animation(.easeInOut(duration: 0.6), value: song.id)
             .overlay(alignment: .bottom) {
                 GeometryReader { geo in
-                    Capsule().fill(Theme.accent)
+                    Capsule().fill(ArtworkCache.tint(for: song))
                         .frame(width: geo.size.width * progress, height: 2)
                 }
                 .frame(height: 2)

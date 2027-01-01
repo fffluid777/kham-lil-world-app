@@ -8,3 +8,8 @@ build.log
 xcuserdata/
 __pycache__/
 .venv/
+# Personal pictures and video: keep them on your own computer
+KhamsLilWorld/me1.jpg
+KhamsLilWorld/me2.jpg
+KhamsLilWorld/me3.jpg
+KhamsLilWorld/clip.mp4

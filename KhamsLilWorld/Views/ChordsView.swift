@@ -6,6 +6,7 @@ struct ChordsView: View {
     @Environment(Player.self) private var player
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("useCapo") private var useCapo = true
+    @AppStorage("guitarHero") private var hero = false
 
     private enum Phase: Equatable { case listening, ready(SongChords), none }
     @State private var phase: Phase = .listening
@@ -52,22 +53,30 @@ struct ChordsView: View {
         let coming = chords.spans.dropFirst(index + 1).first { $0.chord >= 0 }
         let all = inOrder(chords, shift: shift)
         // The picture takes whatever the strip and the capo row leave.
-        let height = max(130, min(size.height - 170, 250))
+        let height = max(120, min(size.height - 216, 250))
 
         return VStack(spacing: 14) {
-            HStack(alignment: .center, spacing: 18) {
-                VStack(spacing: 6) {
-                    Text(GuitarShape.name(now))
-                        .font(Theme.display(40)).foregroundStyle(Theme.text)
-                        .contentTransition(.numericText())
-                        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: now)
-                    ChordPicture(shape: now < 0 ? nil : GuitarShape.easiest(now), big: true)
-                        .frame(width: height * 0.72, height: height - 54)
+            if hero {
+                HeroLanes(blocks: blocks(chords, shift: shift), chords: all)
+                    .frame(height: height + 46)
+                    .transition(.opacity)
+            } else {
+                HStack(alignment: .center, spacing: 18) {
+                    VStack(spacing: 6) {
+                        Text(GuitarShape.name(now))
+                            .font(Theme.figure(40)).foregroundStyle(Theme.text)
+                            .contentTransition(.numericText())
+                            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: now)
+                        ChordPicture(shape: now < 0 ? nil : GuitarShape.easiest(now), big: true)
+                            .frame(width: height * 0.72, height: height - 54)
+                    }
+                    next(coming, shift: shift)
                 }
-                next(coming, shift: shift)
+                .frame(maxWidth: .infinity)
+                .frame(height: height)
+
+                countdown(from: chords.spans[index].start, to: coming?.start)
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: height)
 
             capoRow(best: best, capo: capo, tuning: chords.tuning)
 
@@ -91,40 +100,91 @@ struct ChordsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    private func blocks(_ chords: SongChords, shift: Int) -> [HeroLanes.Block] {
+        let spans = chords.spans
+        return spans.indices.compactMap { i in
+            guard spans[i].chord >= 0 else { return nil }
+            let end = i + 1 < spans.count ? spans[i + 1].start : max(song.duration, spans[i].start + 1)
+            return HeroLanes.Block(start: spans[i].start, end: end, chord: GuitarShape.move(spans[i].chord, by: shift))
+        }
+    }
+
+    private var heroButton: some View {
+        Button {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) { hero.toggle() }
+        } label: {
+            Text("Guitar Hero")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 18).frame(height: 40)
+                .foregroundStyle(hero ? Theme.background : Theme.text)
+                .background(Capsule().fill(hero ? Theme.accent : Color(hex: 0x2B1D48)))
+        }
+        .buttonStyle(BounceStyle())
+        .accessibilityAddTraits(hero ? .isSelected : [])
+        .accessibilityHint("Chords slide toward you in time with the song")
+    }
+
     private func next(_ span: ChordSpan?, shift: Int) -> some View {
         let chord = span.map { GuitarShape.move($0.chord, by: shift) }
-        let wait = span.map { max(0, $0.start - player.currentTime) } ?? 0
         return VStack(spacing: 6) {
             Text("Next").font(.caption.weight(.semibold)).foregroundStyle(Theme.secondary)
-            Text(chord.map(GuitarShape.name) ?? "–").font(Theme.display(24)).foregroundStyle(Theme.accent)
-            ChordPicture(shape: chord.map(GuitarShape.easiest), big: false).frame(width: 74, height: 84)
-            // Empties as the change gets closer.
-            Capsule().fill(Theme.line).frame(width: 74, height: 5)
-                .overlay(alignment: .leading) {
-                    Capsule().fill(Theme.warm).frame(width: 74 * min(1, wait / 4), height: 5)
-                        .animation(.linear(duration: 0.1), value: wait)
-                }
+            Text(chord.map(GuitarShape.name) ?? "–").font(Theme.figure(32)).foregroundStyle(Theme.accent)
+            ChordPicture(shape: chord.map(GuitarShape.easiest), big: false).frame(width: 78, height: 88)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Next chord \(chord.map(GuitarShape.name) ?? "none")")
     }
 
+    /// Fills up until it's time to change chords, with the beats counted down. No need to read the clock.
+    private func countdown(from start: Double, to end: Double?) -> some View {
+        let beat = player.dj.grid?.beat ?? player.beatSeconds
+        let left = max(0, (end ?? player.duration) - player.currentTime)
+        let whole = max(0.1, (end ?? player.duration) - start)
+        let full = max(0, min(1, 1 - left / whole))
+        let beats = max(1, Int((left / beat - 0.05).rounded(.up)))
+        let soon = end != nil && left <= beat
+        return HStack(spacing: 12) {
+            GeometryReader { geo in
+                Capsule().fill(Color(hex: 0x2B1D48))
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(soon ? Theme.warm : Theme.accent)
+                            .frame(width: max(geo.size.height, geo.size.width * full))
+                            .animation(full < 0.05 ? nil : .linear(duration: 0.12), value: full)
+                    }
+                    .clipShape(Capsule())
+            }
+            .frame(height: 22)
+            Text(end == nil ? "–" : "\(beats)")
+                .font(Theme.figure(26)).monospacedDigit()
+                .foregroundStyle(soon ? Theme.warm : Theme.text)
+                .contentTransition(.numericText(countsDown: true))
+                .animation(.spring(response: 0.25, dampingFraction: 0.7), value: beats)
+                .frame(width: 44, alignment: .trailing)
+        }
+        .frame(height: 32)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(end == nil ? "Last chord" : "Change in \(beats) beats")
+    }
+
     private func capoRow(best: Int, capo: Int, tuning: Double) -> some View {
         VStack(spacing: 4) {
-            if best > 0 {
-                Button {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.7)) { useCapo.toggle() }
-                } label: {
-                    Text(useCapo ? "Capo on fret \(best)" : "No capo")
-                        .font(.subheadline.weight(.semibold))
-                        .padding(.horizontal, 18).frame(height: 40)
-                        .foregroundStyle(useCapo ? Theme.background : Theme.text)
-                        .background(Capsule().fill(useCapo ? Theme.warm : Color(hex: 0x2B1D48)))
+            HStack(spacing: 8) {
+                heroButton
+                if best > 0 {
+                    Button {
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.7)) { useCapo.toggle() }
+                    } label: {
+                        Text(useCapo ? "Capo on fret \(best)" : "No capo")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 18).frame(height: 40)
+                            .foregroundStyle(useCapo ? Theme.background : Theme.text)
+                            .background(Capsule().fill(useCapo ? Theme.warm : Color(hex: 0x2B1D48)))
+                    }
+                    .buttonStyle(BounceStyle())
+                    .accessibilityHint("Switches between the easiest chords with a capo and the chords without one")
+                } else {
+                    Text("No capo needed").font(.subheadline).foregroundStyle(Theme.secondary).frame(height: 40)
                 }
-                .buttonStyle(BounceStyle())
-                .accessibilityHint("Switches between the easiest chords with a capo and the chords without one")
-            } else {
-                Text("No capo needed").font(.subheadline).foregroundStyle(Theme.secondary).frame(height: 40)
             }
             if abs(tuning) > 0.2 {
                 Text("This recording is tuned a little \(tuning > 0 ? "high" : "low"), so your guitar may sound slightly off.")

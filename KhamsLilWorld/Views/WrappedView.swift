@@ -157,7 +157,10 @@ struct WrappedView: View {
     private func cardView(_ card: Card, _ s: WrappedStats, ink: Color, fill: Color) -> some View {
         switch card {
         case .minutes:
-            headline("You spent", big: s.minutes.formatted(), s.minutes == 1 ? "minute in your lil world" : "minutes in your lil world")
+            VStack(alignment: .leading, spacing: 24) {
+                record.frame(maxWidth: .infinity)
+                headline("You spent", big: s.minutes.formatted(), s.minutes == 1 ? "minute in your lil world" : "minutes in your lil world")
+            }
         case .topSong:
             let top = s.songs[0]
             headline("Your number one song", big: top.name,
@@ -175,6 +178,27 @@ struct WrappedView: View {
         }
     }
 
+    /// You, on a record. The shine turns and the picture stays upright.
+    private var record: some View {
+        let shine = Gradient(stops: [
+            .init(color: .clear, location: 0.08), .init(color: .white.opacity(0.16), location: 0.13), .init(color: .clear, location: 0.18),
+            .init(color: .clear, location: 0.58), .init(color: .white.opacity(0.16), location: 0.63), .init(color: .clear, location: 0.68)
+        ])
+        return ZStack {
+            Circle().fill(Color(hex: 0x14101C))
+            Circle().stroke(Theme.line, lineWidth: 1).padding(13)
+            Circle().stroke(Theme.line, lineWidth: 1).padding(24)
+            MyPicture(place: .wrapped).clipShape(Circle()).padding(38)
+            TimelineView(.animation(paused: reduceMotion)) { timeline in
+                Circle().fill(AngularGradient(gradient: shine, center: .center))
+                    .rotationEffect(.degrees(timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) * 60))
+            }
+        }
+        .frame(width: 224, height: 224)
+        .shadow(color: Theme.background.opacity(0.35), radius: 24, y: 10)
+        .accessibilityHidden(true)
+    }
+
     private func amount(_ e: WrappedStats.Entry) -> String {
         "\(e.minutes) \(e.minutes == 1 ? "minute" : "minutes")"
     }
@@ -182,7 +206,7 @@ struct WrappedView: View {
     private func headline(_ top: String, big: String, _ bottom: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(top).font(.title3.weight(.semibold))
-            Text(big).font(Theme.display(76)).lineLimit(3).minimumScaleFactor(0.4)
+            Text(big).font(Theme.display(56)).lineLimit(3).minimumScaleFactor(0.4)
             Text(bottom).font(.title3.weight(.semibold))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -192,7 +216,7 @@ struct WrappedView: View {
         let top = Array(entries.prefix(5))
         let most = max(top.first?.seconds ?? 1, 1)
         return VStack(alignment: .leading, spacing: 16) {
-            Text(title).font(Theme.display(38))
+            Text(title).font(Theme.display(32))
             ForEach(Array(top.enumerated()), id: \.element.id) { i, e in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .firstTextBaseline) {
@@ -215,7 +239,12 @@ struct WrappedView: View {
 
     private func recap(_ s: WrappedStats) -> some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("kham's lil world").font(Theme.display(38))
+            HStack(spacing: 14) {
+                MyPicture(place: .wrapped)
+                    .frame(width: 72, height: 72).clipShape(Circle())
+                    .overlay(Circle().stroke(Theme.background, lineWidth: 3))
+                Text("kham's lil world").font(Theme.display(30)).lineLimit(1).minimumScaleFactor(0.6)
+            }
             fact("Minutes", s.minutes.formatted())
             fact("Songs played", s.plays.formatted())
             fact("Top song", s.songs[0].name)
@@ -229,14 +258,14 @@ struct WrappedView: View {
     private func fact(_ name: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(name).font(.footnote.weight(.semibold)).opacity(0.75)
-            Text(value).font(Theme.display(26)).lineLimit(1).minimumScaleFactor(0.6)
+            Text(value).font(Theme.display(22)).lineLimit(1).minimumScaleFactor(0.6)
         }
         .accessibilityElement(children: .combine)
     }
 
     private var empty: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Nothing to wrap yet").font(Theme.display(38))
+            Text("Nothing to wrap yet").font(Theme.display(32))
             Text("Play some songs and your stats show up here. You can come back any day.")
                 .font(.title3).foregroundStyle(Theme.secondary)
         }

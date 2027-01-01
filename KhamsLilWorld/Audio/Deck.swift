@@ -20,6 +20,9 @@ final class Deck {
     /// Extra speed to fit the other deck's tempo.
     var match: Double = 1
     private var format: AVAudioFormat?
+    /// The song played from memory, while the DJ tools need it. See Tape.
+    private(set) var tape: Tape?
+    private var tapeNode: AVAudioSourceNode?
 
     var volume: Float {
         get { pre.outputVolume }
@@ -94,14 +97,56 @@ final class Deck {
         }
     }
 
+    /// Switches from the file to the same song in memory, at the same spot.
+    func putOnTape(_ reel: Reel, at seconds: Double, playing: Bool, in engine: AVAudioEngine) {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: reel.rate, channels: 2) else { return }
+        halt()
+        let tape = Tape(reel, at: seconds, playing: playing)
+        let source = Self.source(for: tape, format: format)
+        engine.attach(source)
+        engine.connect(source, to: pre, fromBus: 0, toBus: 1, format: format)
+        self.tape = tape
+        tapeNode = source
+    }
+
+    /// Made outside the main actor, because the sound thread is what calls it.
+    nonisolated private static func source(for tape: Tape, format: AVAudioFormat) -> AVAudioSourceNode {
+        AVAudioSourceNode(format: format) { (_, _, count, list) -> OSStatus in
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            guard buffers.count == 2, let l = buffers[0].mData?.assumingMemoryBound(to: Float.self),
+                  let r = buffers[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            tape.render(l, r, Int(count))
+            return noErr
+        }
+    }
+
+    private func dropTape() {
+        tape?.setPlaying(false)
+        tape = nil
+        if let source = tapeNode { source.engine?.detach(source) }
+        tapeNode = nil
+    }
+
+    var isRunning: Bool { tape != nil || node.isPlaying }
+
+    func start() {
+        if let tape { tape.setPlaying(true) } else { node.play() }
+    }
+
+    func pause() {
+        if let tape { tape.setPlaying(false) } else { node.pause() }
+    }
+
     /// Seconds of audio used since the last schedule, or nil when the deck isn't running.
     var played: Double? {
+        if let tape { return tape.played }
         guard let nodeTime = node.lastRenderTime, let time = node.playerTime(forNodeTime: nodeTime) else { return nil }
         return Double(time.sampleTime) / time.sampleRate
     }
 
     /// Where the song is. Negative-going during the silent lead-in.
     var songTime: Double? {
+        if let tape { return tape.time }
         guard let file, let played else { return nil }
         return Double(seekFrame) / file.processingFormat.sampleRate + played - lead
     }
@@ -109,6 +154,7 @@ final class Deck {
     /// Forgets anything scheduled. The file stays open.
     func halt() {
         generation += 1
+        dropTape()
         node.stop()
         lead = 0
     }
